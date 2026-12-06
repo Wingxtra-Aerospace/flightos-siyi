@@ -1,11 +1,13 @@
 import json
 import os
+import socket
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
 from mavlink_bridge import MavlinkBridge
+from rtsp_relay import RtspRelay
 from siyi import IMAGE_MODES, SiyiCamera
 
 DATA_DIR = Path(os.environ.get("SIYI_DATA_DIR", "/data"))
@@ -21,7 +23,19 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "mavlink_port": 14571,
     "system_id": 1,
     "camera_component_id": 100,
+    "rtsp_relay_port": 8555,
+    # Address ground stations reach this vehicle on; empty picks the one with the default route
+    "video_host": "",
 }
+
+
+def default_route_address() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return str(probe.getsockname()[0])
+    except OSError:
+        return ""
 
 
 def load_settings() -> Dict[str, Any]:
@@ -76,8 +90,14 @@ class App:
             f"udpin:127.0.0.1:{self.settings['mavlink_port']}",
             int(self.settings["system_id"]),
             camera_component=int(self.settings["camera_component_id"]),
+            video_base=self.video_base,
         )
+        self.relay = RtspRelay(lambda: (self.settings["camera_ip"], 8554), int(self.settings["rtsp_relay_port"]))
         self.endpoint = "not registered"
+
+    def video_base(self) -> str:
+        host = self.settings["video_host"] or default_route_address()
+        return f"rtsp://{host}:{self.settings['rtsp_relay_port']}" if host else ""
 
     def status(self) -> Dict[str, Any]:
         attitude = self.camera.attitude
@@ -96,6 +116,7 @@ class App:
             "recording": self.bridge.recording,
             "mavlink_endpoint": self.endpoint,
             "camera_component_id": self.bridge.camera_component,
+            "video": [f"{self.video_base()}/video1", f"{self.video_base()}/video2"],
             "autopilot_controlling": self.bridge.last_autopilot_command > 0,
             "mavlink_received": dict(sorted(self.bridge.received.items())),
         }
@@ -135,6 +156,7 @@ class App:
 
     def start(self) -> None:
         self.camera.start()
+        self.relay.start()
         self.bridge.start()
         self.endpoint = register_mavlink_endpoint(int(self.settings["mavlink_port"]))
 

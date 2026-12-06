@@ -122,6 +122,17 @@ class CameraCommands(unittest.TestCase):
         bridge.handle_camera_command(command(mavlink.MAV_CMD_SET_CAMERA_SOURCE, 0, 2, 1))
         self.assertEqual(bridge.camera.calls[-1], (siyi.CMD_SET_IMAGE_MODE, bytes([7])))
 
+    def test_video_streams_are_announced_with_the_relay_address(self) -> None:
+        bridge = make_bridge()
+        sent = []
+        bridge.camera_mav.video_stream_information_send = lambda *args: sent.append(args)
+        bridge.video_base = lambda: "rtsp://192.168.1.166:8555"
+        bridge.handle_camera_command(command(mavlink.MAV_CMD_REQUEST_MESSAGE, mavlink.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION, 0))
+        self.assertEqual([args[-1] for args in sent], [b"rtsp://192.168.1.166:8555/video1", b"rtsp://192.168.1.166:8555/video2"])
+        bridge.send_video_streams(1, status=True)
+        bridge.video_base = lambda: ""
+        self.assertFalse(bridge.send_video_streams(0, status=False))
+
     def test_recording_toggles_only_on_change(self) -> None:
         bridge = make_bridge()
         bridge.handle_camera_command(command(mavlink.MAV_CMD_VIDEO_START_CAPTURE))

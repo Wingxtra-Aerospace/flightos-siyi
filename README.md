@@ -10,6 +10,10 @@ Controls a SIYI gimbal camera (tested with the NV10) connected to the companion 
 - **MAVLink camera** (component 100, `camera_component_id` in `/data/settings.json`): `MAV_CMD_SET_CAMERA_ZOOM`, `MAV_CMD_SET_CAMERA_SOURCE` (1 = visible,
   2 = thermal), `MAV_CMD_IMAGE_START_CAPTURE` and `MAV_CMD_VIDEO_START/STOP_CAPTURE` sent to component 100, and through ArduPilot with `CAM1_TYPE=6`.
 
+- **Video for ground stations** on port 8555: the camera's RTSP streams relayed through the companion computer
+  (`rtsp://<vehicle>:8555/video1` and `video2`, over TCP) and announced over MAVLink, so QGroundControl finds them by
+  itself. Set `video_host` in `/data/settings.json` if ground stations reach the vehicle on another address.
+
 ## Setup
 
 1. Give the companion computer an address on the camera's network. SIYI cameras ship on `192.168.144.25`; in

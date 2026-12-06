@@ -4,7 +4,7 @@ import math
 import os
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pymavlink import mavutil
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
@@ -22,6 +22,12 @@ CAMERA_COMPONENT = mavlink.MAV_COMP_ID_CAMERA
 # Full stick on SIYI's -100..100 speed scale turns the gimbal at about this rate
 SIYI_MAX_RATE_DEG = 90.0
 NAN = float("nan")
+
+# The camera's two RTSP streams with the encoder settings FlightOS gives them
+VIDEO_STREAMS: List[Dict[str, Any]] = [
+    {"id": 1, "name": "Main", "path": "video1", "width": 1920, "height": 1080, "bitrate": 4000},
+    {"id": 2, "name": "Sub", "path": "video2", "width": 1280, "height": 720, "bitrate": 2048},
+]
 
 
 def euler_to_quaternion(roll: float, pitch: float, yaw: float) -> Tuple[float, float, float, float]:
@@ -60,7 +66,10 @@ class MavlinkBridge:
         system_id: int = 1,
         model: str = "NV10",
         camera_component: int = CAMERA_COMPONENT,
+        video_base: Optional[Callable[[], str]] = None,
     ) -> None:
+        # Returns the RTSP base ground stations use, e.g. rtsp://192.168.1.166:8555, or "" for no video
+        self.video_base = video_base or (lambda: "")
         self.camera_component = camera_component
         self.camera = camera
         self.system_id = system_id
@@ -115,10 +124,31 @@ class MavlinkBridge:
             | mavlink.CAMERA_CAP_FLAGS_CAPTURE_VIDEO
             | mavlink.CAMERA_CAP_FLAGS_HAS_BASIC_ZOOM
         )
+        if self.video_base():
+            flags |= mavlink.CAMERA_CAP_FLAGS_HAS_VIDEO_STREAM
         self.camera_mav.camera_information_send(
             self.boot_ms(), b"SIYI".ljust(32, b"\0"), self.model.encode().ljust(32, b"\0")[:32],
             0, NAN, NAN, NAN, 0, 0, 0, flags, 0, b"",
         )
+
+    def send_video_streams(self, stream_id: int, status: bool) -> bool:
+        base = self.video_base()
+        streams = [stream for stream in VIDEO_STREAMS if stream_id in (0, stream["id"])]
+        if not base or not streams:
+            return False
+        for stream in streams:
+            if status:
+                self.camera_mav.video_stream_status_send(
+                    stream["id"], mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30,
+                    stream["width"], stream["height"], stream["bitrate"], 0, 0,
+                )
+            else:
+                self.camera_mav.video_stream_information_send(
+                    stream["id"], len(VIDEO_STREAMS), mavlink.VIDEO_STREAM_TYPE_RTSP,
+                    mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30, stream["width"], stream["height"],
+                    stream["bitrate"], 0, 0, stream["name"].encode(), f"{base}/{stream['path']}".encode(),
+                )
+        return True
 
     def send_capture_status(self) -> None:
         self.camera_mav.camera_capture_status_send(self.boot_ms(), 0, int(self.recording), 0, 0, NAN, 0)
@@ -201,6 +231,15 @@ class MavlinkBridge:
                 self.send_camera_information()
             elif message_id == mavlink.MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS:
                 self.send_capture_status()
+            elif message_id in (
+                mavlink.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION,
+                mavlink.MAVLINK_MSG_ID_VIDEO_STREAM_STATUS,
+            ):
+                if not self.send_video_streams(
+                    int(msg.param2), message_id == mavlink.MAVLINK_MSG_ID_VIDEO_STREAM_STATUS
+                ):
+                    self._ack(self.camera_mav, msg, mavlink.MAV_RESULT_UNSUPPORTED)
+                    return
             else:
                 self._ack(self.camera_mav, msg, mavlink.MAV_RESULT_UNSUPPORTED)
                 return
