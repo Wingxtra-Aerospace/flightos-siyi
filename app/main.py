@@ -2,14 +2,16 @@ import ipaddress
 import json
 import os
 import socket
+import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from mavlink_bridge import MavlinkBridge
 from rtsp_relay import RtspRelay
-from siyi import IMAGE_MODES, SiyiCamera
+from siyi import H264, IMAGE_MODES, SERVED_STREAMS, SiyiCamera
 
 DATA_DIR = Path(os.environ.get("SIYI_DATA_DIR", "/data"))
 WEB_PORT = int(os.environ.get("SIYI_WEB_PORT", "8074"))
@@ -18,6 +20,7 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ENDPOINTS_URL = "http://127.0.0.1/ardupilot-manager/v1.0/endpoints/"
 ENDPOINT_NAME = "SIYI Gimbal"
+STREAMS_URL = "http://127.0.0.1:6020/streams"
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_ip": "192.168.144.25",
@@ -48,6 +51,45 @@ def ground_station_address() -> str:
     if tailscale and ipaddress.ip_address(tailscale) in TAILSCALE:
         return tailscale
     return source_address("192.0.2.1")
+
+
+def camera_stream_url(camera_ip: str, stream: int) -> str:
+    return f"rtsp://{camera_ip}:8554/video{stream}"
+
+
+def missing_streams(existing: List[Dict[str, Any]], camera_ip: str) -> List[int]:
+    endpoints = {
+        endpoint
+        for stream in existing
+        for endpoint in stream["video_and_stream"]["stream_information"]["endpoints"]
+    }
+    return [stream for stream in SERVED_STREAMS if camera_stream_url(camera_ip, stream) not in endpoints]
+
+
+def redirect_stream(camera_ip: str, stream: int, width: int, height: int) -> Dict[str, Any]:
+    return {
+        "name": f"SIYI NV10 video{stream}",
+        "source": "Redirect",
+        "stream_information": {
+            "endpoints": [camera_stream_url(camera_ip, stream)],
+            "configuration": {
+                "type": "video",
+                "encode": "H264",
+                "height": height,
+                "width": width,
+                "frame_interval": {"numerator": 1, "denominator": 0},
+            },
+            # Without disable_mavlink each stream would take one of the camera component IDs this extension uses
+            "extended_configuration": {
+                "thermal": False,
+                "disable_mavlink": True,
+                "disable_zenoh": False,
+                "disable_thumbnails": False,
+                "disable_lazy": False,
+                "disable_recording": False,
+            },
+        },
+    }
 
 
 def load_settings() -> Dict[str, Any]:
@@ -106,6 +148,29 @@ class App:
         )
         self.relay = RtspRelay(lambda: (self.settings["camera_ip"], 8554), int(self.settings["rtsp_relay_port"]))
         self.endpoint = "not registered"
+
+    def keep_video_streams(self) -> None:
+        # The video manager deletes a stream that fails to start, as video1 does when the camera powers up in H.265
+        while True:
+            time.sleep(30)
+            camera_ip = self.settings["camera_ip"]
+            try:
+                with urllib.request.urlopen(STREAMS_URL, timeout=10) as response:
+                    missing = missing_streams(json.load(response), camera_ip)
+                for stream in missing:
+                    encoding, width, height = self.camera.encoders.get(stream, (0, 0, 0))
+                    if not self.camera.connected or encoding != H264:
+                        continue
+                    request = urllib.request.Request(
+                        STREAMS_URL,
+                        data=json.dumps(redirect_stream(camera_ip, stream, width, height)).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(request, timeout=30):
+                        print(f"Re-added video{stream} to the video manager", flush=True)
+            except Exception as error:  # pylint: disable=broad-except
+                print(f"Video stream check failed: {error}", flush=True)
 
     def video_base(self) -> str:
         host = self.settings["video_host"] or ground_station_address()
@@ -171,6 +236,7 @@ class App:
         self.relay.start()
         self.bridge.start()
         self.endpoint = register_mavlink_endpoint(int(self.settings["mavlink_port"]))
+        threading.Thread(target=self.keep_video_streams, daemon=True).start()
 
 
 APP: App

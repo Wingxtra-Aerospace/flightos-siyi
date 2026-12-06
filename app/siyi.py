@@ -93,6 +93,8 @@ class SiyiCamera:
         self.image_mode: Optional[int] = None
         self.hardware_id = ""
         self.firmware = ""
+        # Latest encoder settings per stream: (encoding, width, height)
+        self.encoders: Dict[int, Tuple[int, int, int]] = {}
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.settimeout(0.2)
         self._seq = 0
@@ -177,6 +179,7 @@ class SiyiCamera:
             self.image_mode = payload[0]
         elif cmd == CMD_GET_ENCODER and len(payload) >= 8:
             stream, encoding, width, height, bitrate = struct.unpack("<BBHHH", payload[:8])
+            self.encoders[stream] = (encoding, width, height)
             if stream in SERVED_STREAMS and encoding == H265:
                 # The camera can come back from a power cycle in H.265, which browsers and the relay can't play
                 self.send(CMD_SET_ENCODER, struct.pack("<BBHHHB", stream, H264, width, height, bitrate, 0))
