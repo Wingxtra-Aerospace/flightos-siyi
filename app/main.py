@@ -20,6 +20,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_ip": "192.168.144.25",
     "mavlink_port": 14571,
     "system_id": 1,
+    "camera_component_id": 100,
 }
 
 
@@ -71,7 +72,10 @@ class App:
         self.settings = load_settings()
         self.camera = SiyiCamera((self.settings["camera_ip"], 37260))
         self.bridge = MavlinkBridge(
-            self.camera, f"udpin:127.0.0.1:{self.settings['mavlink_port']}", int(self.settings["system_id"])
+            self.camera,
+            f"udpin:127.0.0.1:{self.settings['mavlink_port']}",
+            int(self.settings["system_id"]),
+            camera_component=int(self.settings["camera_component_id"]),
         )
         self.endpoint = "not registered"
 
@@ -91,6 +95,7 @@ class App:
             "image_modes": IMAGE_MODES,
             "recording": self.bridge.recording,
             "mavlink_endpoint": self.endpoint,
+            "camera_component_id": self.bridge.camera_component,
             "autopilot_controlling": self.bridge.last_autopilot_command > 0,
             "mavlink_received": dict(sorted(self.bridge.received.items())),
         }

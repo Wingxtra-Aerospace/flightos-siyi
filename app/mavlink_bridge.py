@@ -16,8 +16,9 @@ os.environ["MAVLINK20"] = "1"
 mavutil.set_dialect("ardupilotmega")
 
 GIMBAL_COMPONENT = mavlink.MAV_COMP_ID_GIMBAL
-# FlightOS's video manager announces its streams as cameras 100 and up, so stay clear of the first ones
-CAMERA_COMPONENT = mavlink.MAV_COMP_ID_CAMERA2
+# ArduPilot's MAVLink camera driver (CAM1_TYPE=5) looks for its camera at component 100. Nothing else may announce
+# itself there: turn off "Announce as the autopilot's camera" in DroneEngage and MAVLink on video manager streams
+CAMERA_COMPONENT = mavlink.MAV_COMP_ID_CAMERA
 # Full stick on SIYI's -100..100 speed scale turns the gimbal at about this rate
 SIYI_MAX_RATE_DEG = 90.0
 NAN = float("nan")
@@ -52,13 +53,21 @@ def rate_to_speed(rate_rad: float) -> int:
 
 
 class MavlinkBridge:
-    def __init__(self, camera: SiyiCamera, url: str, system_id: int = 1, model: str = "NV10") -> None:
+    def __init__(
+        self,
+        camera: SiyiCamera,
+        url: str,
+        system_id: int = 1,
+        model: str = "NV10",
+        camera_component: int = CAMERA_COMPONENT,
+    ) -> None:
+        self.camera_component = camera_component
         self.camera = camera
         self.system_id = system_id
         self.model = model
         self.connection = mavutil.mavlink_connection(url, source_system=system_id, source_component=GIMBAL_COMPONENT)
         self.gimbal = mavlink.MAVLink(self.connection, srcSystem=system_id, srcComponent=GIMBAL_COMPONENT)
-        self.camera_mav = mavlink.MAVLink(self.connection, srcSystem=system_id, srcComponent=CAMERA_COMPONENT)
+        self.camera_mav = mavlink.MAVLink(self.connection, srcSystem=system_id, srcComponent=camera_component)
         self.vehicle_yaw: Optional[float] = None
         self.last_autopilot_command = 0.0
         self.last_target: Tuple[Any, ...] = ()
@@ -216,9 +225,9 @@ class MavlinkBridge:
         elif kind == "GIMBAL_DEVICE_SET_ATTITUDE" and msg.target_component == GIMBAL_COMPONENT:
             self.handle_set_attitude(msg)
         elif kind in ("COMMAND_LONG", "COMMAND_INT") and msg.target_system in (0, self.system_id):
-            if msg.target_component in (CAMERA_COMPONENT, GIMBAL_COMPONENT):
+            if msg.target_component in (self.camera_component, GIMBAL_COMPONENT):
                 print(f"{key} {msg.command} to {msg.target_component}: {msg.param1:g} {msg.param2:g} {msg.param3:g}", flush=True)
-            if msg.target_component == CAMERA_COMPONENT:
+            if msg.target_component == self.camera_component:
                 self.handle_camera_command(msg)
             elif msg.target_component == GIMBAL_COMPONENT:
                 self.handle_gimbal_command(msg)

@@ -7,8 +7,8 @@ Controls a SIYI gimbal camera (tested with the NV10) connected to the companion 
   `http://<vehicle>:8074`.
 - **ArduPilot gimbal**: the extension is a MAVLink gimbal device (component 154), so with `MNT1_TYPE=6` ArduPilot
   drives it from RC, regions of interest, missions and ground station gimbal commands.
-- **MAVLink camera** (component 101): `MAV_CMD_SET_CAMERA_ZOOM`, `MAV_CMD_SET_CAMERA_SOURCE` (1 = visible,
-  2 = thermal), `MAV_CMD_IMAGE_START_CAPTURE` and `MAV_CMD_VIDEO_START/STOP_CAPTURE` sent to component 101.
+- **MAVLink camera** (component 100, `camera_component_id` in `/data/settings.json`): `MAV_CMD_SET_CAMERA_ZOOM`, `MAV_CMD_SET_CAMERA_SOURCE` (1 = visible,
+  2 = thermal), `MAV_CMD_IMAGE_START_CAPTURE` and `MAV_CMD_VIDEO_START/STOP_CAPTURE` sent to component 100, and through ArduPilot with `CAM1_TYPE=5`.
 
 ## Setup
 
@@ -19,6 +19,9 @@ Controls a SIYI gimbal camera (tested with the NV10) connected to the companion 
    streams so they don't take camera component IDs.
 3. Install this extension. It adds a "SIYI Gimbal" MAVLink endpoint (UDP 14571) to the autopilot router.
 4. In ArduPilot set `MNT1_TYPE=6` and reboot. Optionally `CAM1_TYPE=5` and `MNT1_RC_RATE` for RC rate control.
+5. ArduPilot only looks for its camera at component 100 and keeps the first type it hears there. With DroneEngage
+   installed, untick "Announce as the autopilot's camera" in its settings (DroneEngage 0.1.3 or later), then reboot
+   the flight controller.
 
 The camera address can be changed in the control page's settings.
 
