@@ -1,0 +1,36 @@
+# SIYI Gimbal for FlightOS
+
+Controls a SIYI gimbal camera (tested with the NV10) connected to the companion computer over Ethernet.
+
+- **Control page** on port 8074: hold-to-move pan/tilt pad, center, look down, zoom, main/picture-in-picture view
+  (zoom, wide, thermal), photo and record. Add it to Cockpit with an iFrame widget pointing at
+  `http://<vehicle>:8074`.
+- **ArduPilot gimbal**: the extension is a MAVLink gimbal device (component 154), so with `MNT1_TYPE=6` ArduPilot
+  drives it from RC, regions of interest, missions and ground station gimbal commands.
+- **MAVLink camera** (component 101): `MAV_CMD_SET_CAMERA_ZOOM`, `MAV_CMD_SET_CAMERA_SOURCE` (1 = visible,
+  2 = thermal), `MAV_CMD_IMAGE_START_CAPTURE` and `MAV_CMD_VIDEO_START/STOP_CAPTURE` sent to component 101.
+
+## Setup
+
+1. Give the companion computer an address on the camera's network. SIYI cameras ship on `192.168.144.25`; in
+   FlightOS add e.g. `192.168.144.20` to the Ethernet interface (Network → eth0 → add static IP).
+2. Switch the camera's streams to H.264 if they are H.265 (browsers can't play H.265 over WebRTC), and add
+   `rtsp://192.168.144.25:8554/video1` (and `video2`) in Video Streams as Redirect streams. Disable MAVLink on those
+   streams so they don't take camera component IDs.
+3. Install this extension. It adds a "SIYI Gimbal" MAVLink endpoint (UDP 14571) to the autopilot router.
+4. In ArduPilot set `MNT1_TYPE=6` and reboot. Optionally `CAM1_TYPE=5` and `MNT1_RC_RATE` for RC rate control.
+
+The camera address can be changed in the control page's settings.
+
+Commands that turn the gimbal at a speed stop by themselves if they aren't refreshed within 0.6 s, so a closed page
+or lost link can't leave it spinning.
+
+## Development
+
+```
+pip install pymavlink==2.4.50
+python -m unittest discover -s tests
+```
+
+`tools/params.py` reads and sets ArduPilot parameters through FlightOS's router, e.g.
+`python3 params.py MNT1_TYPE=6 CAM1_TYPE`.

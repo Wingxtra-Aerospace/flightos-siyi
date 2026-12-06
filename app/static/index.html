@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIYI Gimbal</title>
+<style>
+  :root { color-scheme: dark; --bg: #0f1923; --panel: #172532; --line: #2a3d4f; --text: #e6eef5; --dim: #8aa0b3;
+          --accent: #2699d0; --ok: #3fb950; --bad: #f85149; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px system-ui, sans-serif; background: var(--bg); color: var(--text);
+         user-select: none; -webkit-user-select: none; }
+  main { display: grid; gap: 10px; padding: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+  button, select, input { font: inherit; color: var(--text); background: #1f3142; border: 1px solid var(--line);
+                          border-radius: 6px; padding: 8px 10px; touch-action: none; }
+  button { cursor: pointer; }
+  button:active, button.held { background: var(--accent); border-color: var(--accent); }
+  .pad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); gap: 6px;
+         justify-content: center; }
+  .pad button { font-size: 20px; padding: 0; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .row > * { flex: 1; }
+  .stat { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+  .stat span:nth-child(odd) { color: var(--dim); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); margin-right: 6px; }
+  .dot.on { background: var(--ok); }
+  .rec { color: var(--bad); }
+  details { margin-top: 8px; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h2>Gimbal</h2>
+    <div class="pad">
+      <span></span><button data-rotate="0,1" title="Tilt up">▲</button><span></span>
+      <button data-rotate="1,0" title="Pan left">◀</button>
+      <button data-action="center" title="Center">●</button>
+      <button data-rotate="-1,0" title="Pan right">▶</button>
+      <span></span><button data-rotate="0,-1" title="Tilt down">▼</button><span></span>
+    </div>
+    <div class="row">
+      <button data-action="look_down">Look down</button>
+      <button data-action="center">Center</button>
+    </div>
+    <div class="row">
+      <label for="speed" style="flex:0">Speed</label>
+      <input id="speed" type="range" min="10" max="100" value="50">
+    </div>
+  </section>
+
+  <section>
+    <h2>Camera</h2>
+    <div class="row" style="margin-top:0">
+      <button data-zoom="-1">Zoom −</button>
+      <button data-zoom="1">Zoom +</button>
+    </div>
+    <div class="row">
+      <select id="mode" title="Main / picture-in-picture view"></select>
+    </div>
+    <div class="row">
+      <button data-action="photo">Photo</button>
+      <button data-action="record" id="record">Record</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Status</h2>
+    <div class="stat">
+      <span>Camera</span><span><i class="dot" id="link"></i><span id="camera">—</span></span>
+      <span>Pan</span><span id="yaw">—</span>
+      <span>Tilt</span><span id="pitch">—</span>
+      <span>Zoom</span><span id="zoom">—</span>
+      <span>Autopilot</span><span id="ap">—</span>
+    </div>
+    <details>
+      <summary>Settings</summary>
+      <div class="row">
+        <input id="ip" placeholder="Camera IP" spellcheck="false">
+        <button id="save" style="flex:0">Save</button>
+      </div>
+      <p id="version"></p>
+    </details>
+  </section>
+</main>
+<script>
+const base = location.pathname.replace(/\/?(index\.html)?$/, '/')
+const post = (path, body = {}) => fetch(base + path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}).catch(() => {})
+const speed = document.getElementById('speed')
+
+// Hold-to-act buttons repeat while held so the extension's watchdog stops the gimbal if this page goes away
+function holdable (button, start, stop) {
+  let timer = null
+  const end = () => { if (!timer) return; clearInterval(timer); timer = null; button.classList.remove('held'); stop() }
+  button.addEventListener('pointerdown', (event) => {
+    event.preventDefault(); button.setPointerCapture(event.pointerId); button.classList.add('held')
+    start(); timer = setInterval(start, 200)
+  })
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(name, end)
+}
+
+document.querySelectorAll('[data-rotate]').forEach((button) => {
+  const [yaw, pitch] = button.dataset.rotate.split(',').map(Number)
+  holdable(button, () => post('api/rotate', { yaw: yaw * speed.value, pitch: pitch * speed.value }),
+           () => post('api/rotate', { yaw: 0, pitch: 0 }))
+})
+document.querySelectorAll('[data-zoom]').forEach((button) => {
+  holdable(button, () => post('api/zoom', { direction: Number(button.dataset.zoom) }),
+           () => post('api/zoom', { direction: 0 }))
+})
+document.querySelectorAll('[data-action]').forEach((button) => {
+  button.addEventListener('click', () => post('api/' + button.dataset.action))
+})
+
+const mode = document.getElementById('mode')
+mode.addEventListener('change', () => post('api/image_mode', { mode: Number(mode.value) }))
+document.getElementById('save').addEventListener('click', () => post('settings', { camera_ip: document.getElementById('ip').value }))
+
+let modesFilled = false
+async function refresh () {
+  try {
+    const status = await (await fetch(base + 'status')).json()
+    document.getElementById('link').classList.toggle('on', status.connected)
+    document.getElementById('camera').textContent = status.connected ? `${status.camera_ip}` : `No reply from ${status.camera_ip}`
+    document.getElementById('yaw').textContent = `${status.yaw.toFixed(1)}°`
+    document.getElementById('pitch').textContent = `${status.pitch.toFixed(1)}°`
+    document.getElementById('zoom').textContent = `${status.zoom.toFixed(1)}×`
+    document.getElementById('ap').textContent = status.autopilot_controlling ? 'Connected (MNT1_TYPE=6)' : 'Not driving the gimbal'
+    document.getElementById('record').classList.toggle('rec', status.recording)
+    document.getElementById('version').textContent = `Version ${status.version} · MAVLink endpoint ${status.mavlink_endpoint}`
+    const ip = document.getElementById('ip')
+    if (!ip.value) ip.value = status.camera_ip
+    if (!modesFilled) {
+      for (const [value, label] of Object.entries(status.image_modes)) mode.add(new Option(label, value))
+      modesFilled = true
+    }
+    if (status.image_mode !== null && document.activeElement !== mode) mode.value = String(status.image_mode)
+  } catch (error) {
+    document.getElementById('link').classList.remove('on')
+  }
+}
+refresh()
+setInterval(refresh, 1000)
+</script>
+</body>
+</html>

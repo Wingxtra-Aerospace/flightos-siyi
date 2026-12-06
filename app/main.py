@@ -1,0 +1,204 @@
+import json
+import os
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict
+
+from mavlink_bridge import MavlinkBridge
+from siyi import IMAGE_MODES, SiyiCamera
+
+DATA_DIR = Path(os.environ.get("SIYI_DATA_DIR", "/data"))
+WEB_PORT = int(os.environ.get("SIYI_WEB_PORT", "8074"))
+VERSION = os.environ.get("SIYI_EXTENSION_VERSION", "dev")
+SETTINGS_FILE = DATA_DIR / "settings.json"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+ENDPOINTS_URL = "http://127.0.0.1/ardupilot-manager/v1.0/endpoints/"
+ENDPOINT_NAME = "SIYI Gimbal"
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "camera_ip": "192.168.144.25",
+    "mavlink_port": 14571,
+    "system_id": 1,
+}
+
+
+def load_settings() -> Dict[str, Any]:
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        settings.update(json.loads(SETTINGS_FILE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return settings
+
+
+def register_mavlink_endpoint(port: int) -> str:
+    try:
+        with urllib.request.urlopen(ENDPOINTS_URL, timeout=10) as response:
+            endpoints = json.load(response)
+        existing = next((endpoint for endpoint in endpoints if endpoint["name"] == ENDPOINT_NAME), None)
+        wanted = {
+            "name": ENDPOINT_NAME,
+            "owner": "wingxtra.siyi",
+            "connection_type": "udpout",
+            "place": "127.0.0.1",
+            "argument": port,
+            "persistent": True,
+            "protected": False,
+            "enabled": True,
+            "overwrite_settings": False,
+        }
+        if existing is not None:
+            if all(existing.get(key) == wanted[key] for key in ("connection_type", "place", "argument", "enabled")):
+                return "ok"
+            method = "PUT"
+        else:
+            method = "POST"
+        request = urllib.request.Request(
+            ENDPOINTS_URL,
+            data=json.dumps([wanted]).encode(),
+            headers={"Content-Type": "application/json"},
+            method=method,
+        )
+        with urllib.request.urlopen(request, timeout=10):
+            return "ok"
+    except Exception as error:  # pylint: disable=broad-except
+        return f"failed: {error}"
+
+
+class App:
+    def __init__(self) -> None:
+        self.settings = load_settings()
+        self.camera = SiyiCamera((self.settings["camera_ip"], 37260))
+        self.bridge = MavlinkBridge(
+            self.camera, f"udpin:127.0.0.1:{self.settings['mavlink_port']}", int(self.settings["system_id"])
+        )
+        self.endpoint = "not registered"
+
+    def status(self) -> Dict[str, Any]:
+        attitude = self.camera.attitude
+        return {
+            "version": VERSION,
+            "connected": self.camera.connected,
+            "camera_ip": self.settings["camera_ip"],
+            "hardware_id": self.camera.hardware_id,
+            "yaw": attitude.yaw,
+            "pitch": attitude.pitch,
+            "roll": attitude.roll,
+            "zoom": self.camera.zoom,
+            "max_zoom": self.camera.max_zoom,
+            "image_mode": self.camera.image_mode,
+            "image_modes": IMAGE_MODES,
+            "recording": self.bridge.recording,
+            "mavlink_endpoint": self.endpoint,
+            "autopilot_controlling": self.bridge.last_autopilot_command > 0,
+            "mavlink_received": dict(sorted(self.bridge.received.items())),
+        }
+
+    def command(self, action: str, body: Dict[str, Any]) -> None:
+        camera = self.camera
+        if action == "rotate":
+            camera.rotate(int(body.get("yaw", 0)), int(body.get("pitch", 0)))
+        elif action == "angles":
+            camera.set_angles(float(body["yaw"]), float(body["pitch"]))
+        elif action == "center":
+            camera.center()
+        elif action == "look_down":
+            camera.set_angles(0, -90)
+        elif action == "zoom":
+            camera.manual_zoom(int(body.get("direction", 0)))
+        elif action == "zoom_level":
+            camera.absolute_zoom(float(body["level"]))
+        elif action == "image_mode":
+            camera.set_image_mode(int(body["mode"]))
+        elif action == "photo":
+            camera.photo()
+        elif action == "record":
+            camera.toggle_record()
+            self.bridge.recording = not self.bridge.recording
+        else:
+            raise ValueError(f"unknown action {action}")
+
+    def save_settings(self, body: Dict[str, Any]) -> None:
+        settings = dict(self.settings)
+        if "camera_ip" in body:
+            settings["camera_ip"] = str(body["camera_ip"]).strip()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
+        self.settings = settings
+        self.camera.address = (settings["camera_ip"], 37260)
+
+    def start(self) -> None:
+        self.camera.start()
+        self.bridge.start()
+        self.endpoint = register_mavlink_endpoint(int(self.settings["mavlink_port"]))
+
+
+APP: App
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args: Any) -> None:
+        pass
+
+    def _send(self, code: int, body: bytes, content_type: str = "application/json") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data: Any, code: int = 200) -> None:
+        self._send(code, json.dumps(data).encode())
+
+    def do_GET(self) -> None:  # pylint: disable=invalid-name
+        path = self.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            self._send(200, (STATIC_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/health":
+            self._json({"ok": True})
+        elif path == "/status":
+            self._json(APP.status())
+        elif path == "/register_service":
+            self._json(
+                {
+                    "name": "SIYI Gimbal",
+                    "description": "Control a SIYI gimbal camera from FlightOS, ArduPilot and Cockpit",
+                    "icon": "mdi-camera-control",
+                    "company": "Wingxtra Aerospace",
+                    "version": VERSION,
+                    "webpage": "https://github.com/Wingxtra-Aerospace/flightos-siyi",
+                    "api": "",
+                }
+            )
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:  # pylint: disable=invalid-name
+        path = self.path.split("?")[0]
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if path.startswith("/api/"):
+                APP.command(path[len("/api/") :], body)
+            elif path == "/settings":
+                APP.save_settings(body)
+            else:
+                self._json({"error": "not found"}, 404)
+                return
+            self._json({"ok": True})
+        except (KeyError, ValueError, TypeError) as error:
+            self._json({"error": str(error)}, 400)
+
+
+def main() -> None:
+    global APP  # pylint: disable=global-statement
+    APP = App()
+    APP.start()
+    print(f"SIYI gimbal extension {VERSION} on port {WEB_PORT}, camera {APP.settings['camera_ip']}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", WEB_PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
