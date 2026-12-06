@@ -1,39 +1,23 @@
-"""Relays the camera's RTSP server to ground stations that can't reach the camera's network.
+"""Serves the camera's RTSP streams again from the companion computer, so ground stations off the camera's network
+can play them.
 
-Only RTSP over TCP (interleaved) fits through a TCP relay: the camera would send UDP RTP to the relay, not the
-ground station. SETUP requests for UDP get 461 Unsupported Transport, so players retry over TCP straight away.
+GStreamer's RTSP server offers both transports like any IP camera: players get RTP over UDP, where a lost packet only
+costs a frame, and fall back to TCP when UDP is blocked. The H.264 is repacketised, not re-encoded. The camera is read
+over TCP because the Ethernet link to it doesn't lose packets.
 """
 
-import re
-import socket
 import threading
-from typing import Callable, Tuple
+from typing import Any, Callable, Tuple
 
-UNSUPPORTED_TRANSPORT = "RTSP/1.0 461 Unsupported Transport\r\nCSeq: {cseq}\r\n\r\n"
-
-
-def split_request(buffer: bytes) -> Tuple[bytes, bytes]:
-    """Returns one complete RTSP request (headers and body) from the front of the buffer, and the rest."""
-    end = buffer.find(b"\r\n\r\n")
-    if end < 0:
-        return b"", buffer
-    headers = buffer[: end + 4]
-    match = re.search(rb"(?im)^content-length:\s*(\d+)", headers)
-    total = len(headers) + (int(match.group(1)) if match else 0)
-    if len(buffer) < total:
-        return b"", buffer
-    return buffer[:total], buffer[total:]
+PATHS = ("video1", "video2")
 
 
-def rejection(request: bytes) -> bytes:
-    """The reply for a SETUP that asks for UDP transport, or b"" if the request may pass."""
-    if not request.upper().startswith(b"SETUP "):
-        return b""
-    transport = re.search(rb"(?im)^transport:\s*(.*)$", request)
-    if transport and b"/TCP" in transport.group(1).upper():
-        return b""
-    cseq = re.search(rb"(?im)^cseq:\s*(\d+)", request)
-    return UNSUPPORTED_TRANSPORT.format(cseq=cseq.group(1).decode() if cseq else "0").encode()
+def pipeline(camera: Tuple[str, int], path: str) -> str:
+    host, port = camera
+    return (
+        f"rtspsrc location=rtsp://{host}:{port}/{path} protocols=tcp latency=0 ! rtph264depay ! "
+        "h264parse config-interval=-1 ! rtph264pay name=pay0 pt=96 config-interval=1"
+    )
 
 
 class RtspRelay:
@@ -41,68 +25,34 @@ class RtspRelay:
         self.camera_address = camera_address
         self.port = port
 
-    def _from_client(self, client: socket.socket, camera: socket.socket) -> None:
-        buffer = b""
-        try:
-            while True:
-                data = client.recv(65536)
-                if not data:
-                    break
-                buffer += data
-                while buffer:
-                    if buffer[0] == 0x24:  # '$': interleaved RTCP from the player, passed through as is
-                        if len(buffer) < 4:
-                            break
-                        size = 4 + int.from_bytes(buffer[2:4], "big")
-                        if len(buffer) < size:
-                            break
-                        camera.sendall(buffer[:size])
-                        buffer = buffer[size:]
-                        continue
-                    request, buffer = split_request(buffer)
-                    if not request:
-                        break
-                    reply = rejection(request)
-                    if reply:
-                        client.sendall(reply)
-                    else:
-                        camera.sendall(request)
-        except OSError:
-            pass
-        finally:
-            client.close()
-            camera.close()
-
-    @staticmethod
-    def _from_camera(camera: socket.socket, client: socket.socket) -> None:
-        try:
-            while True:
-                data = camera.recv(65536)
-                if not data:
-                    break
-                client.sendall(data)
-        except OSError:
-            pass
-        finally:
-            client.close()
-            camera.close()
-
     def _serve(self) -> None:
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("0.0.0.0", self.port))
-        server.listen()
-        while True:
-            client, _ = server.accept()
-            try:
-                camera = socket.create_connection(self.camera_address(), timeout=5)
-                camera.settimeout(None)
-            except OSError:
-                client.close()
-                continue
-            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            threading.Thread(target=self._from_client, args=(client, camera), daemon=True).start()
-            threading.Thread(target=self._from_camera, args=(camera, client), daemon=True).start()
+        # pylint: disable=import-outside-toplevel
+        import gi
+
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GstRtspServer", "1.0")
+        from gi.repository import GLib, Gst, GstRtspServer
+
+        Gst.init(None)
+        relay = self
+
+        class Factory(GstRtspServer.RTSPMediaFactory):  # type: ignore[misc]
+            def __init__(self, path: str) -> None:
+                super().__init__()
+                self.path = path
+                self.set_shared(True)
+
+            def do_create_element(self, _url: Any) -> Any:
+                # Built per media so a changed camera address applies to the next player without a restart
+                return Gst.parse_bin_from_description(pipeline(relay.camera_address(), self.path), False)
+
+        server = GstRtspServer.RTSPServer()
+        server.set_service(str(self.port))
+        mounts = server.get_mount_points()
+        for path in PATHS:
+            mounts.add_factory(f"/{path}", Factory(path))
+        server.attach(None)
+        GLib.MainLoop().run()
 
     def start(self) -> None:
         threading.Thread(target=self._serve, daemon=True).start()

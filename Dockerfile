@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim-bookworm
-RUN pip install --no-cache-dir pymavlink==2.4.50
+FROM debian:bookworm-slim
+RUN apt-get update     && apt-get install -y --no-install-recommends python3 python3-pip python3-gi gir1.2-gst-rtsp-server-1.0        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad     && pip3 install --no-cache-dir --break-system-packages pymavlink==2.4.50     && rm -rf /var/lib/apt/lists/*
 COPY app/ /opt/flightos-siyi/
 ENV SIYI_DATA_DIR=/data SIYI_WEB_PORT=8074 PYTHONUNBUFFERED=1
 
