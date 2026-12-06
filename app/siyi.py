@@ -23,9 +23,16 @@ CMD_GET_IMAGE_MODE = 0x10
 CMD_SET_IMAGE_MODE = 0x11
 CMD_MAX_ZOOM = 0x16
 CMD_CURRENT_ZOOM = 0x18
+CMD_GET_ENCODER = 0x20
+CMD_SET_ENCODER = 0x21
 
 PHOTO = 0
 RECORD_TOGGLE = 2
+
+H264 = 1
+H265 = 2
+# The streams relayed to ground stations (video1 and video2); the record stream (0) isn't served
+SERVED_STREAMS = (1, 2)
 
 # SIYI's video display modes: what the main and sub (picture-in-picture) streams show
 IMAGE_MODES: Dict[int, str] = {
@@ -168,6 +175,11 @@ class SiyiCamera:
             self.max_zoom = max(1.0, payload[0] + payload[1] / 10)
         elif cmd in (CMD_GET_IMAGE_MODE, CMD_SET_IMAGE_MODE) and payload:
             self.image_mode = payload[0]
+        elif cmd == CMD_GET_ENCODER and len(payload) >= 8:
+            stream, encoding, width, height, bitrate = struct.unpack("<BBHHH", payload[:8])
+            if stream in SERVED_STREAMS and encoding == H265:
+                # The camera can come back from a power cycle in H.265, which browsers and the relay can't play
+                self.send(CMD_SET_ENCODER, struct.pack("<BBHHHB", stream, H264, width, height, bitrate, 0))
         elif cmd == CMD_HARDWARE_ID:
             self.hardware_id = payload.rstrip(b"\x00").decode(errors="replace")
         with self._reply_event:
@@ -200,6 +212,8 @@ class SiyiCamera:
                     self.send(CMD_GET_IMAGE_MODE)
                 if tick % 50 == 0:
                     self.send(CMD_MAX_ZOOM)
+                    for stream in SERVED_STREAMS:
+                        self.send(CMD_GET_ENCODER, bytes([stream]))
                     if not self.hardware_id:
                         self.send(CMD_HARDWARE_ID)
             except OSError:

@@ -56,6 +56,15 @@ class SiyiFraming(unittest.TestCase):
         self.assertEqual((camera.attitude.yaw, camera.attitude.pitch, camera.attitude.roll), (15.0, -30.0, 0.5))
         self.assertTrue(camera.connected)
 
+    def test_served_streams_are_switched_back_to_h264(self) -> None:
+        camera = FakeCamera()
+        camera._handle(siyi.CMD_GET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H265, 1920, 1080, 2048, 30))
+        camera._handle(siyi.CMD_GET_ENCODER, struct.pack("<BBHHHB", 2, siyi.H264, 1280, 720, 1536, 30))
+        camera._handle(siyi.CMD_GET_ENCODER, struct.pack("<BBHHHB", 0, siyi.H265, 1920, 1080, 10240, 30))
+        self.assertEqual(
+            camera.calls, [(siyi.CMD_SET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H264, 1920, 1080, 2048, 0))]
+        )
+
 
 class GimbalDevice(unittest.TestCase):
     def test_angles_are_sent_with_siyi_yaw_sign(self) -> None:
