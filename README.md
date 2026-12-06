@@ -12,7 +12,8 @@ Controls a SIYI gimbal camera (tested with the NV10) connected to the companion 
 
 - **Video for ground stations** on port 8555: the camera's RTSP streams relayed through the companion computer
   (`rtsp://<vehicle>:8555/video1` and `video2`, over TCP) and announced over MAVLink, so QGroundControl finds them by
-  itself. Set `video_host` in `/data/settings.json` if ground stations reach the vehicle on another address.
+  itself. The announced address is the vehicle's Tailscale address when it has one (it works at home and
+  remotely), otherwise its default route's; set `video_host` in `/data/settings.json` to override it.
 
 ## Setup
 

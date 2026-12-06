@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import socket
@@ -24,18 +25,29 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "system_id": 1,
     "camera_component_id": 100,
     "rtsp_relay_port": 8555,
-    # Address ground stations reach this vehicle on; empty picks the one with the default route
+    # Address ground stations reach this vehicle on; empty picks the Tailscale address, else the default route's
     "video_host": "",
 }
 
+TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
 
-def default_route_address() -> str:
+
+def source_address(destination: str) -> str:
+    """The local address the kernel would send from to reach `destination` (no packet is sent)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("192.0.2.1", 9))
+            probe.connect((destination, 9))
             return str(probe.getsockname()[0])
     except OSError:
         return ""
+
+
+def ground_station_address() -> str:
+    # The Tailscale address works from the home network and from anywhere else, so it wins when there is one
+    tailscale = source_address("100.100.100.100")
+    if tailscale and ipaddress.ip_address(tailscale) in TAILSCALE:
+        return tailscale
+    return source_address("192.0.2.1")
 
 
 def load_settings() -> Dict[str, Any]:
@@ -96,7 +108,7 @@ class App:
         self.endpoint = "not registered"
 
     def video_base(self) -> str:
-        host = self.settings["video_host"] or default_route_address()
+        host = self.settings["video_host"] or ground_station_address()
         return f"rtsp://{host}:{self.settings['rtsp_relay_port']}" if host else ""
 
     def status(self) -> Dict[str, Any]:
