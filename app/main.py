@@ -172,6 +172,17 @@ class App:
             except Exception as error:  # pylint: disable=broad-except
                 print(f"Video stream check failed: {error}", flush=True)
 
+    def watch_relay(self) -> None:
+        # GStreamer can block its main loop for good when the camera vanishes mid-stream (powered off), and then no
+        # player gets video until a restart. Exiting lets Docker's restart policy bring the extension back
+        failures = 0
+        while True:
+            time.sleep(30)
+            failures = 0 if self.relay.responding() else failures + 1
+            if failures >= 2:
+                print("RTSP server stopped answering, restarting the extension", flush=True)
+                os._exit(1)
+
     def video_base(self) -> str:
         host = self.settings["video_host"] or ground_station_address()
         return f"rtsp://{host}:{self.settings['rtsp_relay_port']}" if host else ""
@@ -237,6 +248,7 @@ class App:
         self.bridge.start()
         self.endpoint = register_mavlink_endpoint(int(self.settings["mavlink_port"]))
         threading.Thread(target=self.keep_video_streams, daemon=True).start()
+        threading.Thread(target=self.watch_relay, daemon=True).start()
 
 
 APP: App

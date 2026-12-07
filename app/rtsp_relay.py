@@ -6,6 +6,7 @@ costs a frame, and fall back to TCP when UDP is blocked. The H.264 is repacketis
 over TCP because the Ethernet link to it doesn't lose packets.
 """
 
+import socket
 import threading
 from typing import Any, Callable, Tuple
 
@@ -15,8 +16,9 @@ PATHS = ("video1", "video2")
 def pipeline(camera: Tuple[str, int], path: str) -> str:
     host, port = camera
     return (
-        f"rtspsrc location=rtsp://{host}:{port}/{path} protocols=tcp latency=0 ! rtph264depay ! "
-        "h264parse config-interval=-1 ! rtph264pay name=pay0 pt=96 config-interval=1"
+        # Timeouts in microseconds (teardown in nanoseconds) so a camera that vanishes can't block the server
+        f"rtspsrc location=rtsp://{host}:{port}/{path} protocols=tcp latency=0 timeout=5000000 tcp-timeout=5000000 "
+        "teardown-timeout=1000000000 ! rtph264depay ! h264parse config-interval=-1 ! rtph264pay name=pay0 pt=96 config-interval=1"
     )
 
 
@@ -53,6 +55,14 @@ class RtspRelay:
             mounts.add_factory(f"/{path}", Factory(path))
         server.attach(None)
         GLib.MainLoop().run()
+
+    def responding(self, timeout: float = 5.0) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as connection:
+                connection.sendall(f"OPTIONS rtsp://127.0.0.1:{self.port}/ RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
+                return connection.recv(64).startswith(b"RTSP/1.0 200")
+        except OSError:
+            return False
 
     def start(self) -> None:
         threading.Thread(target=self._serve, daemon=True).start()
