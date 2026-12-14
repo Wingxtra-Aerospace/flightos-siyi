@@ -33,6 +33,15 @@ H264 = 1
 H265 = 2
 # The streams relayed to ground stations (video1 and video2); the record stream (0) isn't served
 SERVED_STREAMS = (1, 2)
+MAIN_STREAM = 1
+# Width, height and kbit/s the main stream (video1, the one that follows the zoom) can be held at
+MAIN_STREAM_PRESETS: Dict[str, Tuple[int, int, int]] = {
+    "1080p": (1920, 1080, 2048),
+    "720p": (1280, 720, 2048),
+    "720p-low": (1280, 720, 1024),
+}
+# Changing the encoder restarts it, so give the camera this long before asking again
+ENCODER_RETRY_SECONDS = 15.0
 
 # SIYI's video display modes: what the main and sub (picture-in-picture) streams show
 IMAGE_MODES: Dict[int, str] = {
@@ -93,8 +102,11 @@ class SiyiCamera:
         self.image_mode: Optional[int] = None
         self.hardware_id = ""
         self.firmware = ""
-        # Latest encoder settings per stream: (encoding, width, height)
-        self.encoders: Dict[int, Tuple[int, int, int]] = {}
+        # Latest encoder settings per stream: (encoding, width, height, kbit/s)
+        self.encoders: Dict[int, Tuple[int, int, int, int]] = {}
+        # (width, height, kbit/s) to hold the main stream at; None leaves what the camera has
+        self.main_stream: Optional[Tuple[int, int, int]] = None
+        self._encoder_asked: Dict[int, Tuple[Tuple[int, int, int], float]] = {}
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.settimeout(0.2)
         self._seq = 0
@@ -163,6 +175,23 @@ class SiyiCamera:
         self.send(CMD_SET_IMAGE_MODE, bytes([mode]))
         self.image_mode = mode
 
+    def _correct_encoder(self, stream: int) -> None:
+        encoding, width, height, bitrate = self.encoders[stream]
+        wanted = (width, height, bitrate)
+        if stream == MAIN_STREAM and self.main_stream:
+            wanted = self.main_stream
+        # The camera forgets these on a power cycle, and comes back in H.265, which browsers and the relay can't play
+        wrong_format = (encoding, width, height) != (H264, *wanted[:2])
+        asked, asked_at = self._encoder_asked.get(stream, (None, 0.0))
+        if asked == wanted:
+            # A camera that keeps its own bitrate is left alone, asking again would restart its encoder for nothing
+            if not wrong_format or time.monotonic() - asked_at < ENCODER_RETRY_SECONDS:
+                return
+        elif not wrong_format and bitrate == wanted[2]:
+            return
+        self._encoder_asked[stream] = (wanted, time.monotonic())
+        self.send(CMD_SET_ENCODER, struct.pack("<BBHHHB", stream, H264, *wanted, 0))
+
     def _handle(self, cmd: int, payload: bytes) -> None:
         if cmd == CMD_ATTITUDE and len(payload) >= 6:
             yaw, pitch, roll = struct.unpack("<hhh", payload[:6])
@@ -179,10 +208,9 @@ class SiyiCamera:
             self.image_mode = payload[0]
         elif cmd == CMD_GET_ENCODER and len(payload) >= 8:
             stream, encoding, width, height, bitrate = struct.unpack("<BBHHH", payload[:8])
-            self.encoders[stream] = (encoding, width, height)
-            if stream in SERVED_STREAMS and encoding == H265:
-                # The camera can come back from a power cycle in H.265, which browsers and the relay can't play
-                self.send(CMD_SET_ENCODER, struct.pack("<BBHHHB", stream, H264, width, height, bitrate, 0))
+            self.encoders[stream] = (encoding, width, height, bitrate)
+            if stream in SERVED_STREAMS:
+                self._correct_encoder(stream)
         elif cmd == CMD_HARDWARE_ID:
             self.hardware_id = payload.rstrip(b"\x00").decode(errors="replace")
         with self._reply_event:

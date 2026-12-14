@@ -54,6 +54,19 @@ class VideoStreams(unittest.TestCase):
         self.assertEqual(stream["stream_information"]["endpoints"], ["rtsp://192.168.144.25:8554/video1"])
         self.assertTrue(stream["stream_information"]["extended_configuration"]["disable_mavlink"])
 
+    def test_streams_only_run_unwatched_when_recording(self) -> None:
+        listed = [
+            {"video_and_stream": main.redirect_stream("192.168.144.25", 1, 1280, 720, record_video=True)},
+            {"video_and_stream": main.redirect_stream("192.168.144.25", 2, 1280, 720, record_video=False)},
+            # Someone else's camera, and a stream from before the video manager had this option
+            {"video_and_stream": {"name": "Front camera", "stream_information": {"extended_configuration": {}}}},
+            {"video_and_stream": {"name": "SIYI NV10 video2", "stream_information": {"extended_configuration": None}}},
+        ]
+        self.assertEqual(main.outdated_streams(listed[:3], record_video=False), ["SIYI NV10 video1"])
+        self.assertEqual(main.outdated_streams(listed[:3], record_video=True), ["SIYI NV10 video2"])
+        self.assertEqual(main.outdated_streams(listed[3:], record_video=False), ["SIYI NV10 video2"])
+        self.assertEqual(main.outdated_streams(listed[3:], record_video=True), [])
+
 
 class GroundStationAddress(unittest.TestCase):
     def test_tailscale_address_is_preferred(self) -> None:

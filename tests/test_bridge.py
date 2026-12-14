@@ -3,6 +3,7 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
@@ -65,6 +66,33 @@ class SiyiFraming(unittest.TestCase):
             camera.calls, [(siyi.CMD_SET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H264, 1920, 1080, 2048, 0))]
         )
 
+    def report_main(self, camera: FakeCamera, encoding: int, width: int, height: int, bitrate: int) -> None:
+        camera._handle(siyi.CMD_GET_ENCODER, struct.pack("<BBHHHB", 1, encoding, width, height, bitrate, 30))
+
+    def test_main_stream_is_held_at_its_preset_after_every_power_cycle(self) -> None:
+        camera = FakeCamera()
+        camera.main_stream = siyi.MAIN_STREAM_PRESETS["720p"]
+        wanted = (siyi.CMD_SET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H264, 1280, 720, 2048, 0))
+        self.report_main(camera, siyi.H265, 1920, 1080, 2048)
+        # Still restarting its encoder
+        self.report_main(camera, siyi.H265, 1920, 1080, 2048)
+        self.assertEqual(camera.calls, [wanted])
+        self.report_main(camera, siyi.H264, 1280, 720, 2048)
+        self.assertEqual(camera.calls, [wanted])
+        with mock.patch.object(siyi.time, "monotonic", lambda: camera._encoder_asked[1][1] + 600):
+            self.report_main(camera, siyi.H265, 1920, 1080, 2048)
+        self.assertEqual(camera.calls, [wanted, wanted])
+
+    def test_camera_that_keeps_its_own_bitrate_is_asked_once(self) -> None:
+        camera = FakeCamera()
+        camera.main_stream = siyi.MAIN_STREAM_PRESETS["720p-low"]
+        self.report_main(camera, siyi.H264, 1280, 720, 2048)
+        with mock.patch.object(siyi.time, "monotonic", lambda: camera._encoder_asked[1][1] + 600):
+            self.report_main(camera, siyi.H264, 1280, 720, 2048)
+        self.assertEqual(
+            camera.calls, [(siyi.CMD_SET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H264, 1280, 720, 1024, 0))]
+        )
+
 
 class GimbalDevice(unittest.TestCase):
     def test_angles_are_sent_with_siyi_yaw_sign(self) -> None:
@@ -103,6 +131,22 @@ class GimbalDevice(unittest.TestCase):
         bridge = make_bridge()
         bridge.handle_set_attitude(set_attitude([NAN] * 4, (0, 0, 0), mavlink.GIMBAL_DEVICE_FLAGS_RETRACT))
         self.assertEqual(struct.unpack("<hh", bridge.camera.calls[-1][1]), (0, -900))
+
+    def test_autopilot_state_is_turned_off(self) -> None:
+        bridge = make_bridge()
+        sent = []
+        bridge.gimbal.command_long_send = lambda *args: sent.append(args)
+        state = mavlink.MAVLink_autopilot_state_for_gimbal_device_message(1, 154, 0, [1, 0, 0, 0], 0, 0, 0, 0, 0, 0, 0, 0)
+        state._header = mavlink.MAVLink_header(state.id, srcSystem=1, srcComponent=1)
+        for _ in range(50):
+            bridge.handle(state)
+        self.assertEqual(
+            [args[:6] for args in sent],
+            [(1, 1, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0, mavlink.MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE, -1)],
+        )
+        bridge.autopilot_state_stopped -= mavlink_bridge.AUTOPILOT_STATE_STOP_SECONDS
+        bridge.handle(state)
+        self.assertEqual(len(sent), 2)
 
     def test_information_and_status_encode(self) -> None:
         bridge = make_bridge()

@@ -4,6 +4,7 @@ import os
 import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any, Dict, List
 
 from mavlink_bridge import MavlinkBridge
 from rtsp_relay import RtspRelay
-from siyi import H264, IMAGE_MODES, SERVED_STREAMS, SiyiCamera
+from siyi import H264, IMAGE_MODES, MAIN_STREAM_PRESETS, SERVED_STREAMS, SiyiCamera
 
 DATA_DIR = Path(os.environ.get("SIYI_DATA_DIR", "/data"))
 WEB_PORT = int(os.environ.get("SIYI_WEB_PORT", "8074"))
@@ -21,6 +22,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 ENDPOINTS_URL = "http://127.0.0.1/ardupilot-manager/v1.0/endpoints/"
 ENDPOINT_NAME = "SIYI Gimbal"
 STREAMS_URL = "http://127.0.0.1:6020/streams"
+DELETE_STREAM_URL = "http://127.0.0.1:6020/delete_stream"
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_ip": "192.168.144.25",
@@ -30,6 +32,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "rtsp_relay_port": 8555,
     # Address ground stations reach this vehicle on; empty picks the Tailscale address, else the default route's
     "video_host": "",
+    # One of MAIN_STREAM_PRESETS, for video1, the stream that follows the zoom
+    "main_stream": "720p",
+    # Feed the streams to FlightOS's recorder, which saves them while armed. They then run all the time, watched or not
+    "record_video": False,
 }
 
 TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
@@ -66,9 +72,25 @@ def missing_streams(existing: List[Dict[str, Any]], camera_ip: str) -> List[int]
     return [stream for stream in SERVED_STREAMS if camera_stream_url(camera_ip, stream) not in endpoints]
 
 
-def redirect_stream(camera_ip: str, stream: int, width: int, height: int) -> Dict[str, Any]:
+def stream_name(stream: int) -> str:
+    return f"SIYI NV10 video{stream}"
+
+
+def outdated_streams(existing: List[Dict[str, Any]], record_video: bool) -> List[str]:
+    """Names of the streams this extension added whose recording choice no longer matches the settings."""
+    ours = {stream_name(stream) for stream in SERVED_STREAMS}
+    return [
+        stream["video_and_stream"]["name"]
+        for stream in existing
+        if stream["video_and_stream"]["name"] in ours
+        and (stream["video_and_stream"]["stream_information"].get("extended_configuration") or {}).get("disable_zenoh", False)
+        == record_video
+    ]
+
+
+def redirect_stream(camera_ip: str, stream: int, width: int, height: int, record_video: bool = False) -> Dict[str, Any]:
     return {
-        "name": f"SIYI NV10 video{stream}",
+        "name": stream_name(stream),
         "source": "Redirect",
         "stream_information": {
             "endpoints": [camera_stream_url(camera_ip, stream)],
@@ -79,11 +101,12 @@ def redirect_stream(camera_ip: str, stream: int, width: int, height: int) -> Dic
                 "width": width,
                 "frame_interval": {"numerator": 1, "denominator": 0},
             },
-            # Without disable_mavlink each stream would take one of the camera component IDs this extension uses
+            # Without disable_mavlink each stream would take one of the camera component IDs this extension uses.
+            # Zenoh feeds the recorder, and the video manager never lets a stream with it go idle
             "extended_configuration": {
                 "thermal": False,
                 "disable_mavlink": True,
-                "disable_zenoh": False,
+                "disable_zenoh": not record_video,
                 "disable_thumbnails": False,
                 "disable_lazy": False,
                 "disable_recording": False,
@@ -139,6 +162,7 @@ class App:
     def __init__(self) -> None:
         self.settings = load_settings()
         self.camera = SiyiCamera((self.settings["camera_ip"], 37260))
+        self.camera.main_stream = MAIN_STREAM_PRESETS.get(self.settings["main_stream"])
         self.bridge = MavlinkBridge(
             self.camera,
             f"udpin:127.0.0.1:{self.settings['mavlink_port']}",
@@ -155,15 +179,24 @@ class App:
             time.sleep(30)
             camera_ip = self.settings["camera_ip"]
             try:
+                record_video = bool(self.settings["record_video"])
                 with urllib.request.urlopen(STREAMS_URL, timeout=10) as response:
-                    missing = missing_streams(json.load(response), camera_ip)
-                for stream in missing:
-                    encoding, width, height = self.camera.encoders.get(stream, (0, 0, 0))
+                    existing = json.load(response)
+                # Only while the camera can be read, so a removed stream is added back right away
+                if self.camera.connected:
+                    for name in outdated_streams(existing, record_video):
+                        query = urllib.parse.urlencode({"name": name})
+                        request = urllib.request.Request(f"{DELETE_STREAM_URL}?{query}", method="DELETE")
+                        with urllib.request.urlopen(request, timeout=30) as response:
+                            existing = json.load(response)
+                        print(f"Removed {name} from the video manager to change its recording", flush=True)
+                for stream in missing_streams(existing, camera_ip):
+                    encoding, width, height, _ = self.camera.encoders.get(stream, (0, 0, 0, 0))
                     if not self.camera.connected or encoding != H264:
                         continue
                     request = urllib.request.Request(
                         STREAMS_URL,
-                        data=json.dumps(redirect_stream(camera_ip, stream, width, height)).encode(),
+                        data=json.dumps(redirect_stream(camera_ip, stream, width, height, record_video)).encode(),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
@@ -202,6 +235,10 @@ class App:
             "image_mode": self.camera.image_mode,
             "image_modes": IMAGE_MODES,
             "recording": self.bridge.recording,
+            "main_stream": self.settings["main_stream"],
+            "main_stream_presets": MAIN_STREAM_PRESETS,
+            "record_video": self.settings["record_video"],
+            "encoders": self.camera.encoders,
             "mavlink_endpoint": self.endpoint,
             "camera_component_id": self.bridge.camera_component,
             "video": [f"{self.video_base()}/video1", f"{self.video_base()}/video2"],
@@ -237,10 +274,17 @@ class App:
         settings = dict(self.settings)
         if "camera_ip" in body:
             settings["camera_ip"] = str(body["camera_ip"]).strip()
+        if "main_stream" in body:
+            if body["main_stream"] not in MAIN_STREAM_PRESETS:
+                raise ValueError(f"unknown main stream preset {body['main_stream']}")
+            settings["main_stream"] = body["main_stream"]
+        if "record_video" in body:
+            settings["record_video"] = bool(body["record_video"])
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
         self.settings = settings
         self.camera.address = (settings["camera_ip"], 37260)
+        self.camera.main_stream = MAIN_STREAM_PRESETS.get(settings["main_stream"])
 
     def start(self) -> None:
         self.camera.start()

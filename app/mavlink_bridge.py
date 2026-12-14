@@ -19,6 +19,8 @@ GIMBAL_COMPONENT = mavlink.MAV_COMP_ID_GIMBAL
 # ArduPilot's MAVLink camera driver (CAM1_TYPE=5) looks for its camera at component 100. Nothing else may announce
 # itself there: turn off "Announce as the autopilot's camera" in DroneEngage and MAVLink on video manager streams
 CAMERA_COMPONENT = mavlink.MAV_COMP_ID_CAMERA
+# How often to repeat a request the autopilot didn't act on
+AUTOPILOT_STATE_STOP_SECONDS = 5.0
 # Full stick on SIYI's -100..100 speed scale turns the gimbal at about this rate
 SIYI_MAX_RATE_DEG = 90.0
 NAN = float("nan")
@@ -81,6 +83,7 @@ class MavlinkBridge:
         self.last_autopilot_command = 0.0
         self.last_target: Tuple[Any, ...] = ()
         self.last_target_sent = 0.0
+        self.autopilot_state_stopped = -math.inf
         self.recording = False
         self.started = time.monotonic()
         self.received: Dict[str, int] = {}
@@ -137,16 +140,18 @@ class MavlinkBridge:
         if not base or not streams:
             return False
         for stream in streams:
+            _, width, height, bitrate = self.camera.encoders.get(
+                stream["id"], (0, stream["width"], stream["height"], stream["bitrate"])
+            )
             if status:
                 self.camera_mav.video_stream_status_send(
-                    stream["id"], mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30,
-                    stream["width"], stream["height"], stream["bitrate"], 0, 0,
+                    stream["id"], mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30, width, height, bitrate, 0, 0,
                 )
             else:
                 self.camera_mav.video_stream_information_send(
                     stream["id"], len(VIDEO_STREAMS), mavlink.VIDEO_STREAM_TYPE_RTSP,
-                    mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30, stream["width"], stream["height"],
-                    stream["bitrate"], 0, 0, stream["name"].encode(), f"{base}/{stream['path']}".encode(),
+                    mavlink.VIDEO_STREAM_STATUS_FLAGS_RUNNING, 30, width, height,
+                    bitrate, 0, 0, stream["name"].encode(), f"{base}/{stream['path']}".encode(),
                 )
         return True
 
@@ -255,6 +260,18 @@ class MavlinkBridge:
         else:
             self._ack(self.gimbal, msg, mavlink.MAV_RESULT_UNSUPPORTED)
 
+    def stop_autopilot_state(self) -> None:
+        # ArduPilot turns this on at 50 Hz for every MAVLink gimbal. SIYI gimbals stabilise themselves and don't use it,
+        # but every program on the vehicle's MAVLink router has to receive it, and that takes a lot of the companion's CPU
+        now = time.monotonic()
+        if now - self.autopilot_state_stopped < AUTOPILOT_STATE_STOP_SECONDS:
+            return
+        self.autopilot_state_stopped = now
+        self.gimbal.command_long_send(
+            self.system_id, mavlink.MAV_COMP_ID_AUTOPILOT1, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+            mavlink.MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE, -1, 0, 0, 0, 0, 0,
+        )
+
     def handle(self, msg: Any) -> None:
         kind = msg.get_type()
         key = f"{msg.get_srcSystem()}.{msg.get_srcComponent()} {kind}"
@@ -263,6 +280,8 @@ class MavlinkBridge:
             self.vehicle_yaw = msg.yaw
         elif kind == "GIMBAL_DEVICE_SET_ATTITUDE" and msg.target_component == GIMBAL_COMPONENT:
             self.handle_set_attitude(msg)
+        elif kind == "AUTOPILOT_STATE_FOR_GIMBAL_DEVICE" and msg.get_srcSystem() == self.system_id:
+            self.stop_autopilot_state()
         elif kind in ("COMMAND_LONG", "COMMAND_INT") and msg.target_system in (0, self.system_id):
             if msg.target_component in (self.camera_component, GIMBAL_COMPONENT):
                 print(f"{key} {msg.command} to {msg.target_component}: {msg.param1:g} {msg.param2:g} {msg.param3:g}", flush=True)

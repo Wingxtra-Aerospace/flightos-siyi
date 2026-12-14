@@ -81,6 +81,15 @@
         <input id="ip" placeholder="Camera IP" spellcheck="false">
         <button id="save" style="flex:0">Save</button>
       </div>
+      <div class="row">
+        <label for="main">Zoom stream</label>
+        <select id="main"></select>
+      </div>
+      <div class="row">
+        <label><input id="record-video" type="checkbox"> Record video on the vehicle while armed</label>
+      </div>
+      <p>Recording keeps both streams running even when nobody is watching, which takes processing power from live video.</p>
+      <p id="encoders"></p>
       <p id="version"></p>
     </details>
   </section>
@@ -120,6 +129,12 @@ const mode = document.getElementById('mode')
 mode.addEventListener('change', () => post('api/image_mode', { mode: Number(mode.value) }))
 document.getElementById('save').addEventListener('click', () => post('settings', { camera_ip: document.getElementById('ip').value }))
 
+const main = document.getElementById('main')
+main.addEventListener('change', () => post('settings', { main_stream: main.value }))
+const recordVideo = document.getElementById('record-video')
+recordVideo.addEventListener('change', () => post('settings', { record_video: recordVideo.checked }))
+const megabits = (kilobits) => `${(kilobits / 1024).toFixed(1)} Mbit/s`
+
 let modesFilled = false
 async function refresh () {
   try {
@@ -136,8 +151,16 @@ async function refresh () {
     if (!ip.value) ip.value = status.camera_ip
     if (!modesFilled) {
       for (const [value, label] of Object.entries(status.image_modes)) mode.add(new Option(label, value))
+      for (const [value, [, height, bitrate]] of Object.entries(status.main_stream_presets)) {
+        main.add(new Option(`${height}p · ${megabits(bitrate)}`, value))
+      }
       modesFilled = true
     }
+    if (document.activeElement !== main) main.value = status.main_stream
+    if (document.activeElement !== recordVideo) recordVideo.checked = status.record_video
+    document.getElementById('encoders').textContent = 'Camera is sending: ' + (Object.entries(status.encoders)
+      .map(([stream, [encoding, width, height, bitrate]]) => `video${stream} ${encoding === 1 ? 'H.264' : 'H.265'} ${width}×${height} ${megabits(bitrate)}`)
+      .join(', ') || '—')
     if (status.image_mode !== null && document.activeElement !== mode) mode.value = String(status.image_mode)
   } catch (error) {
     document.getElementById('link').classList.remove('on')
