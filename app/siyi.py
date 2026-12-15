@@ -42,6 +42,9 @@ MAIN_STREAM_PRESETS: Dict[str, Tuple[int, int, int]] = {
 }
 # Changing the encoder restarts it, so give the camera this long before asking again
 ENCODER_RETRY_SECONDS = 15.0
+# Polling runs at 10 Hz and repeats every 5 s; each tick asks for the attitude unless a slower reading is due
+POLL_CYCLE_TICKS = 50
+ENCODER_SLOTS = dict(zip((3, 7), SERVED_STREAMS))
 
 # SIYI's video display modes: what the main and sub (picture-in-picture) streams show
 IMAGE_MODES: Dict[int, str] = {
@@ -230,6 +233,21 @@ class SiyiCamera:
             if frame:
                 self._handle(*frame)
 
+    def poll_request(self, tick: int) -> Tuple[int, bytes]:
+        # The camera drops a request that arrives within about 0.1 s of another, so each tick asks for one thing
+        slot = tick % POLL_CYCLE_TICKS
+        if slot % 10 == 5:
+            return CMD_CURRENT_ZOOM, b""
+        if slot % 10 == 8:
+            return CMD_GET_IMAGE_MODE, b""
+        if slot == 1:
+            return CMD_MAX_ZOOM, b""
+        if slot in ENCODER_SLOTS:
+            return CMD_GET_ENCODER, bytes([ENCODER_SLOTS[slot]])
+        if slot == 11 and not self.hardware_id:
+            return CMD_HARDWARE_ID, b""
+        return CMD_ATTITUDE, b""
+
     def _poll_loop(self) -> None:
         tick = 0
         while True:
@@ -237,16 +255,8 @@ class SiyiCamera:
                 if self._rotating and time.monotonic() > self._rotation_until:
                     # Whoever was turning the gimbal stopped refreshing (closed page, lost link): stop it
                     self.rotate(0, 0)
-                self.send(CMD_ATTITUDE)
-                if tick % 10 == 0:
-                    self.send(CMD_CURRENT_ZOOM)
-                    self.send(CMD_GET_IMAGE_MODE)
-                if tick % 50 == 0:
-                    self.send(CMD_MAX_ZOOM)
-                    for stream in SERVED_STREAMS:
-                        self.send(CMD_GET_ENCODER, bytes([stream]))
-                    if not self.hardware_id:
-                        self.send(CMD_HARDWARE_ID)
+                else:
+                    self.send(*self.poll_request(tick))
             except OSError:
                 pass
             tick += 1

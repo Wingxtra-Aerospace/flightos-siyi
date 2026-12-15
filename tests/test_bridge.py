@@ -93,6 +93,20 @@ class SiyiFraming(unittest.TestCase):
             camera.calls, [(siyi.CMD_SET_ENCODER, struct.pack("<BBHHHB", 1, siyi.H264, 1280, 720, 1024, 0))]
         )
 
+    def test_polling_asks_for_every_reading_one_tick_apart(self) -> None:
+        camera = FakeCamera()
+        cycle = [camera.poll_request(tick) for tick in range(siyi.POLL_CYCLE_TICKS)]
+        for stream in siyi.SERVED_STREAMS:
+            self.assertEqual(cycle.count((siyi.CMD_GET_ENCODER, bytes([stream]))), 1)
+        for cmd in (siyi.CMD_MAX_ZOOM, siyi.CMD_HARDWARE_ID):
+            self.assertEqual(cycle.count((cmd, b"")), 1)
+        for cmd in (siyi.CMD_CURRENT_ZOOM, siyi.CMD_GET_IMAGE_MODE):
+            self.assertEqual(cycle.count((cmd, b"")), siyi.POLL_CYCLE_TICKS // 10)
+        # Between other readings the attitude is still asked for, often enough to stay connected
+        self.assertGreaterEqual(cycle.count((siyi.CMD_ATTITUDE, b"")), 35)
+        camera.hardware_id = "9702227433"
+        self.assertNotIn((siyi.CMD_HARDWARE_ID, b""), [camera.poll_request(tick) for tick in range(50)])
+
 
 class GimbalDevice(unittest.TestCase):
     def test_angles_are_sent_with_siyi_yaw_sign(self) -> None:
